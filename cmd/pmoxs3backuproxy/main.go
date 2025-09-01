@@ -119,6 +119,7 @@ func main() {
 	endpointFlag := flag.String("endpoint", "", "S3 Endpoint without https/http , host:port")
 	bindAddress := flag.String("bind", "127.0.0.1:8007", "PBS Protocol bind address, recommended 127.0.0.1:8007, use :8007 for all")
 	insecureFlag := flag.Bool("usessl", false, "Use SSL for endpoint connection: default: false")
+	noTLSFlag := flag.Bool("insecure-no-tls", false, "Disable TLS for proxy server (useful for reverse proxy setups): default: false")
 	ticketExpireFlag := flag.Uint64("ticketexpire", 3600, "API Ticket expire time in seconds")
 	lookupTypeFlag := flag.String("lookuptype", "auto", "Bucket lookup type: auto,dns,path")
 	debug := flag.Bool("debug", false, "Debug logging")
@@ -149,24 +150,35 @@ func main() {
 	go S.ticketGC()
 	S.handleSignal()
 	s3backuplog.InfoPrint(
-		"Starting PBS api server on [%s], upstream: [%s] ssl: [%t] lookup type: [%s]",
+		"Starting PBS api server on [%s], upstream: [%s] ssl: [%t] lookup type: [%s] proxy-tls: [%t]",
 		*bindAddress,
 		*endpointFlag,
 		*insecureFlag,
 		*lookupTypeFlag,
+		!*noTLSFlag,
 	)
 
-	certFing := certFingeprint(*certFlag)
-	if certFing != nil {
-		s3backuplog.InfoPrint("Server certificate fingerprint is: %s", *certFing)
+	// Only check certificate fingerprint if TLS is enabled
+	var certFing *string
+	if !*noTLSFlag {
+		certFing = certFingeprint(*certFlag)
+		if certFing != nil {
+			s3backuplog.InfoPrint("Server certificate fingerprint is: %s", *certFing)
+		}
+
+		if certFing != nil && *certFing == "55:BC:29:4B:BA:B6:A1:03:42:A9:D8:51:14:9D:BD:00:D2:2A:9C:A1:B8:4A:85:E1:AF:B2:0C:48:40:D6:CC:A4" {
+			//Warn the user about MITM
+			s3backuplog.WarnPrint("You are using default supplied certificate!, do not run PVE->S3PROXY on untrusted network!!!")
+		}
 	}
 
-	if certFing != nil && *certFing == "55:BC:29:4B:BA:B6:A1:03:42:A9:D8:51:14:9D:BD:00:D2:2A:9C:A1:B8:4A:85:E1:AF:B2:0C:48:40:D6:CC:A4" {
-		//Warn the user about MITM
-		s3backuplog.WarnPrint("You are using default supplied certificate!, do not run PVE->S3PROXY on untrusted network!!!")
+	var err error
+	if *noTLSFlag {
+		s3backuplog.InfoPrint("Starting server in insecure mode (no TLS)")
+		err = srv.ListenAndServe()
+	} else {
+		err = srv.ListenAndServeTLS(*certFlag, *keyFlag)
 	}
-
-	err := srv.ListenAndServeTLS(*certFlag, *keyFlag)
 	if err != nil {
 		panic(err)
 	}
@@ -679,7 +691,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.RequestURI, "/fixed_close?") && s.H2Ticket != nil && r.Method == "POST" {
 		wid, _ := strconv.ParseInt(r.URL.Query().Get("wid"), 10, 32)
 		csumindex, _ := hex.DecodeString(r.URL.Query().Get("csum"))
-		outFile := make([]byte, 0)
+		var outFile []byte
 		//FIDX format is documented on Proxmox Backup docs pdf
 		if s.Writers[int32(wid)].ReuseCSUM != "" {
 			//In that case we load from S3 the specified reuse index

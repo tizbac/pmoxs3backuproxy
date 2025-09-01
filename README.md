@@ -75,6 +75,8 @@ Usage of ./pmoxs3backuproxy:
         Debug logging
   -endpoint string
         S3 Endpoint without https/http , host:port
+  -insecure-no-tls
+        Disable TLS for proxy server (useful for reverse proxy setups): default: false
   -key string
         Server SSL key file (default "server.key")
   -lookuptype string
@@ -107,6 +109,23 @@ Usage of ./garbagecollector:
 ```
 
 # Quickstart
+## Reverse Proxy / Platform Deployment Setup (fly.io, etc.)
+
+For deployment on platforms like fly.io or behind reverse proxies where TLS termination happens at the edge, you can run the proxy in insecure mode:
+
+```bash
+pmoxs3backuproxy -endpoint your-s3-endpoint.com:443 -insecure-no-tls -bind :8007
+```
+
+This will start the proxy listening on plain HTTP, allowing the platform's load balancer or reverse proxy to handle TLS termination. This is particularly useful for:
+
+- **fly.io deployments**: Where the platform expects backend services to run in plain HTTP
+- **Kubernetes ingress**: Where TLS termination happens at the ingress controller
+- **Load balancers**: Where SSL termination happens at the load balancer level
+- **Docker environments**: Where a reverse proxy like nginx or traefik handles certificates
+
+**Security Note**: Only use `-insecure-no-tls` when you have proper TLS termination upstream. Never expose the insecure proxy directly to the internet.
+
 ### Setup minio
 
 Start minio server (either on the PVE system or on a remote system),
@@ -175,12 +194,30 @@ Use proxmox backup client by setting the repository and password accordingly:
 # Running with Docker
 
 Add the following to your `docker-compose.yml`, add/update your `-endpoint`, then run `docker compose up -d`. The service will be accessible at `localhost:8007`.
-```
+
+**Standard TLS Mode (default):**
+```yaml
 name: pmoxs3backuproxy
 services:
   pmoxs3backuproxy:
     image: ghcr.io/tizbac/pmoxs3backuproxy:latest
     command: -bind 127.0.0.1:8007 -endpoint 127.0.0.1:9000
+    container_name: pmoxs3backuproxy
+    hostname: pmoxs3backuproxy
+    restart: unless-stopped
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - '8007:8007'
+```
+
+**Insecure Mode (for reverse proxy setups):**
+```yaml
+name: pmoxs3backuproxy
+services:
+  pmoxs3backuproxy:
+    image: ghcr.io/tizbac/pmoxs3backuproxy:latest
+    command: -bind :8007 -endpoint your-s3-endpoint.com:443 -insecure-no-tls
     container_name: pmoxs3backuproxy
     hostname: pmoxs3backuproxy
     restart: unless-stopped
